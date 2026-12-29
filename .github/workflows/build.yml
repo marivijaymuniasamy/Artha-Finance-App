@@ -1,0 +1,64 @@
+name: Build Artha APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Unpack the app
+        run: |
+          src=$(find . -maxdepth 2 -name settings.gradle -printf '%h\n' | head -1)
+          if [ -z "$src" ]; then
+            newest=0; pick=""
+            for z in *.zip; do
+              [ -f "$z" ] || continue
+              python3 -m zipfile -l "$z" | grep settings.gradle > /dev/null || continue
+              t=$(git log -1 --format=%ct -- "$z")
+              if [ "$t" -ge "$newest" ]; then newest=$t; pick=$z; fi
+            done
+            if [ -z "$pick" ]; then
+              echo "::error::Upload artha-finance-app.zip to the main page of this repository."
+              exit 1
+            fi
+            echo "Building from $pick"
+            python3 -m zipfile -e "$pick" "$RUNNER_TEMP/src"
+            src=$(dirname "$(find "$RUNNER_TEMP/src" -name settings.gradle | head -1)")
+          fi
+          echo "APP=$(realpath "$src")" >> "$GITHUB_ENV"
+
+      - name: Test the app
+        working-directory: ${{ env.APP }}
+        run: node tests/run.js
+
+      - name: Build the APK
+        working-directory: ${{ env.APP }}
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          /tmp/gradle-8.9/bin/gradle assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Artha-1.0.$BUILD_NUMBER.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Artha-APK
+          path: ${{ runner.temp }}/Artha-*.apk
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v1.0.${{ github.run_number }}
+        run: |
+          gh release create "$TAG" "$RUNNER_TEMP"/Artha-*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Artha $TAG" --notes "Open the .apk on your phone to install." || gh release upload "$TAG" "$RUNNER_TEMP"/Artha-*.apk --repo "$GITHUB_REPOSITORY" --clobber
